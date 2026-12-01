@@ -222,5 +222,6 @@ mod tests {
 - Avoid adding `.clone()` just to silence an error. First determine who should own
   the value and whether a reference is sufficient.
 - Prefer standard-library types until you have a concrete reason to add a crate.
-- Read the [Go-to-Rust guide](rust-for-go-developers.md) when a familiar Go
-  pattern feels awkward in Rust.
+- Use the [Rust fundamentals guide](rust-fundamentals.md) when a familiar Go
+  pattern feels awkward in Rust, or the [MCP examples](mcp-in-go-and-rust.md)
+  when comparing SDK implementations.

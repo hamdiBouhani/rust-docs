@@ -6,12 +6,16 @@ types, error handling, and concurrency by relating them to familiar Go ideas.
 
 ## Start here
 
-1. Follow the [learning path](docs/learning-path.md) to work through the topics
-   in order.
-2. Keep the [Go-to-Rust guide](docs/rust-for-go-developers.md) nearby as a
-   reference.
-3. Practice with the [exercises](docs/exercises.md). Try each one before
-   looking at its success criteria.
+Start with the [guide for Go developers](docs/rust-for-go-developers.md) for
+the recommended reading order, then follow the [learning path](docs/learning-path.md).
+
+## Project map
+
+- [Rust fundamentals](docs/rust-fundamentals.md): ownership, types, errors,
+  traits, collections, and concurrency.
+- [MCP in Go and Rust](docs/mcp-in-go-and-rust.md): parallel server examples,
+  a comparison table, and explanations of the Rust crates.
+- [Exercises](docs/exercises.md): small tasks for practicing the concepts.
 
 You will need the standard Rust toolchain, including `rustup`, `rustc`, and
 Cargo. Create a scratch project with:
