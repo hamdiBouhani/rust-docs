@@ -1,0 +1,38 @@
+services:
+  postgres:
+    # Official PostgreSQL image for the development database.
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: rust_crud
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      # host_port:container_port
+      - "5433:5432"
+    volumes:
+      # Named volume persists database files between container restarts.
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d rust_crud"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    # Build the API with this directory's Dockerfile.
+    build: .
+    restart: unless-stopped
+    environment:
+      # Use the PostgreSQL service name as a Docker network hostname.
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/rust_crud
+      BIND_ADDRESS: 0.0.0.0:3000
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+# Top-level volume declarations create persistent Docker storage.
+volumes:
+  postgres-data:

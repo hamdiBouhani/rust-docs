@@ -14,6 +14,8 @@ the recommended reading order, then follow the [learning path](docs/learning-pat
 - [Simple Rust basics project](rust-basics/): a commented runnable example
   covering variables, ownership, borrowing, collections, traits, errors, and
   threads.
+- [Simple CRUD API](rust-crud-api/): an Axum and SQLx REST API for PostgreSQL,
+  runnable locally or through Docker Compose.
 - [Rust fundamentals](docs/rust-fundamentals.md): ownership, types, errors,
   traits, collections, and concurrency.
 - [MCP in Go and Rust](docs/mcp-in-go-and-rust.md): parallel server examples,
