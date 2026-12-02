@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 // Tower HTTP emits request/response traces; tracing defines events and
 // tracing-subscriber configures their output and the RUST_LOG filter.
 use tower_http::trace::{DefaultMakeSpan, DefaultOnRequest, DefaultOnResponse, TraceLayer};
-use tracing::Level;
+use tracing::{Instrument, Level};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 // These standard-library modules read configuration and parse the server address.
 use std::env;
@@ -167,6 +167,18 @@ async fn health() -> &'static str {
     "ok"
 }
 
+/// Creates a child span for a parameterized PostgreSQL query.
+///
+/// The SQL text contains placeholders only, so bound user values are not recorded.
+fn database_query_span(operation: &'static str, statement: &'static str) -> tracing::Span {
+    tracing::info_span!(
+        "db.query",
+        "db.system.name" = "postgresql",
+        "db.operation.name" = operation,
+        "db.query.text" = statement,
+    )
+}
+
 /// Creates a user and stores it in PostgreSQL.
 async fn create_user(
     State(state): State<AppState>,
@@ -180,16 +192,17 @@ async fn create_user(
     }
 
     // `RETURNING` inserts and reads the generated record in one statement.
-    let user = sqlx::query_as::<_, User>(
-        "INSERT INTO users (name, email, date_of_birth) VALUES ($1, $2, $3) \
-         RETURNING id, name, email, date_of_birth",
-    )
-    .bind(input.name.trim())
-    .bind(input.email.trim())
-    .bind(input.date_of_birth)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(ApiError::user_write)?;
+    const QUERY: &str = "INSERT INTO users (name, email, date_of_birth) \
+                         VALUES ($1, $2, $3) \
+                         RETURNING id, name, email, date_of_birth";
+    let user = sqlx::query_as::<_, User>(QUERY)
+        .bind(input.name.trim())
+        .bind(input.email.trim())
+        .bind(input.date_of_birth)
+        .fetch_one(&state.pool)
+        .instrument(database_query_span("INSERT", QUERY))
+        .await
+        .map_err(ApiError::user_write)?;
 
     // 201 Created is the conventional response status for successful creation.
     Ok((StatusCode::CREATED, Json(user)))
@@ -201,20 +214,22 @@ async fn list_users(
     Query(query): Query<UserListQuery>,
 ) -> Result<Json<PaginatedUsers>, ApiError> {
     let pagination = query.pagination()?;
-    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+    const COUNT_QUERY: &str = "SELECT COUNT(*) FROM users";
+    let total: i64 = sqlx::query_scalar(COUNT_QUERY)
         .fetch_one(&state.pool)
+        .instrument(database_query_span("SELECT", COUNT_QUERY))
         .await
         .map_err(ApiError::Database)?;
 
-    let users = sqlx::query_as::<_, User>(
-        "SELECT id, name, email, date_of_birth FROM users \
-         ORDER BY id ASC LIMIT $1 OFFSET $2",
-    )
-    .bind(pagination.limit)
-    .bind(pagination.offset)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(ApiError::Database)?;
+    const USERS_QUERY: &str = "SELECT id, name, email, date_of_birth FROM users \
+                               ORDER BY id ASC LIMIT $1 OFFSET $2";
+    let users = sqlx::query_as::<_, User>(USERS_QUERY)
+        .bind(pagination.limit)
+        .bind(pagination.offset)
+        .fetch_all(&state.pool)
+        .instrument(database_query_span("SELECT", USERS_QUERY))
+        .await
+        .map_err(ApiError::Database)?;
 
     let per_page = i64::try_from(pagination.per_page).expect("per_page is bounded");
     let total_pages = total / per_page + i64::from(total % per_page != 0);
@@ -233,13 +248,14 @@ async fn get_user(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<User>, ApiError> {
-    let user =
-        sqlx::query_as::<_, User>("SELECT id, name, email, date_of_birth FROM users WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&state.pool)
-            .await
-            .map_err(ApiError::Database)?
-            .ok_or_else(|| ApiError::NotFound(format!("User {id} was not found")))?;
+    const QUERY: &str = "SELECT id, name, email, date_of_birth FROM users WHERE id = $1";
+    let user = sqlx::query_as::<_, User>(QUERY)
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .instrument(database_query_span("SELECT", QUERY))
+        .await
+        .map_err(ApiError::Database)?
+        .ok_or_else(|| ApiError::NotFound(format!("User {id} was not found")))?;
 
     Ok(Json(user))
 }
@@ -256,18 +272,18 @@ async fn update_user(
         ));
     }
 
-    let user = sqlx::query_as::<_, User>(
-        "UPDATE users SET name = $1, email = $2, date_of_birth = $3 \
-         WHERE id = $4 RETURNING id, name, email, date_of_birth",
-    )
-    .bind(input.name.trim())
-    .bind(input.email.trim())
-    .bind(input.date_of_birth)
-    .bind(id)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(ApiError::user_write)?
-    .ok_or_else(|| ApiError::NotFound(format!("User {id} was not found")))?;
+    const QUERY: &str = "UPDATE users SET name = $1, email = $2, date_of_birth = $3 \
+                         WHERE id = $4 RETURNING id, name, email, date_of_birth";
+    let user = sqlx::query_as::<_, User>(QUERY)
+        .bind(input.name.trim())
+        .bind(input.email.trim())
+        .bind(input.date_of_birth)
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .instrument(database_query_span("UPDATE", QUERY))
+        .await
+        .map_err(ApiError::user_write)?
+        .ok_or_else(|| ApiError::NotFound(format!("User {id} was not found")))?;
 
     Ok(Json(user))
 }
@@ -278,9 +294,11 @@ async fn delete_user(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     // `DELETE ... RETURNING id` confirms whether a row was actually removed.
-    let deleted = sqlx::query("DELETE FROM users WHERE id = $1 RETURNING id")
+    const QUERY: &str = "DELETE FROM users WHERE id = $1 RETURNING id";
+    let deleted = sqlx::query(QUERY)
         .bind(id)
         .fetch_optional(&state.pool)
+        .instrument(database_query_span("DELETE", QUERY))
         .await
         .map_err(ApiError::Database)?;
 
