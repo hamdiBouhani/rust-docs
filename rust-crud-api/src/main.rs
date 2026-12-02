@@ -294,35 +294,42 @@ async fn delete_user(
 
 /// Configures local log output and exports OpenTelemetry spans to Jaeger.
 fn init_tracing() -> Result<SdkTracerProvider, Box<dyn std::error::Error + Send + Sync>> {
-    // RUST_LOG filters both console events and spans sent to the exporter.
+    // RUST_LOG sets the minimum level captured by the subscriber. If unset, INFO
+    // keeps request spans and errors while avoiding more verbose debug events.
     let filter = match env::var("RUST_LOG") {
         Ok(filter) => EnvFilter::try_new(filter)?,
         Err(env::VarError::NotPresent) => EnvFilter::new("info"),
         Err(error) => return Err(Box::new(error)),
     };
 
-    // Compose sets the OTLP endpoint to http://jaeger:4318. Local runs use the
-    // standard localhost endpoint unless OTEL_EXPORTER_OTLP_ENDPOINT is set.
+    // Use OTLP over HTTP/protobuf. The exporter reads
+    // OTEL_EXPORTER_OTLP_ENDPOINT: Compose points it at Jaeger, while a local
+    // run defaults to localhost:4318. OTLP adds the traces request path.
     let exporter = SpanExporter::builder()
         .with_http()
         .with_protocol(Protocol::HttpBinary)
         .build()?;
-    // The resource labels all exported spans with the service name shown in Jaeger.
+
+    // A resource describes the emitting application; Jaeger uses service.name
+    // to group and search this API's spans.
     let tracer_provider = SdkTracerProvider::builder()
         .with_resource(
             Resource::builder()
                 .with_service_name("rust-crud-api")
                 .build(),
         )
-        // Batch spans to reduce network overhead rather than exporting each immediately.
+        // Buffer completed spans and send them in batches to reduce network overhead.
         .with_batch_exporter(exporter)
         .build();
+    // Register the provider globally so other OpenTelemetry-aware libraries can reuse it.
     opentelemetry::global::set_tracer_provider(tracer_provider.clone());
 
-    // Keep readable console logs while forwarding spans through the OpenTelemetry bridge.
+    // This bridge converts tracing spans into OpenTelemetry spans using the
+    // provider above; the formatter still writes readable logs to stdout.
     let telemetry =
         tracing_opentelemetry::layer().with_tracer(tracer_provider.tracer("rust-crud-api"));
     tracing_subscriber::registry()
+        // Apply the same level filter before either output layer receives events.
         .with(filter)
         .with(tracing_subscriber::fmt::layer())
         .with(telemetry)
@@ -389,8 +396,9 @@ async fn main() {
             "/users/:id",
             get(get_user).put(update_user).delete(delete_user),
         )
-        // Create a span for each HTTP request and record request/response timing.
-        // The OpenTelemetry subscriber layer exports these spans to Jaeger.
+        // Start one span per HTTP request, including method, URI, and HTTP version.
+        // The callbacks log request/response events and response latency inside
+        // that span, which the OpenTelemetry layer exports to Jaeger.
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
