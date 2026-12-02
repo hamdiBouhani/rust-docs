@@ -11,6 +11,9 @@ the recommended reading order, then follow the [learning path](docs/learning-pat
 
 ## Project map
 
+- [Simple Rust basics project](rust-basics/): a commented runnable example
+  covering variables, ownership, borrowing, collections, traits, errors, and
+  threads.
 - [Rust fundamentals](docs/rust-fundamentals.md): ownership, types, errors,
   traits, collections, and concurrency.
 - [MCP in Go and Rust](docs/mcp-in-go-and-rust.md): parallel server examples,
