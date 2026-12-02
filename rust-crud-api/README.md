@@ -9,10 +9,10 @@ concept close to the code.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/health` | Health check |
-| POST | `/users` | Create a user |
-| GET | `/users` | List all users |
+| POST | `/users` | Create a user (name, email, optional date of birth) |
+| GET | `/users` | List users (paginated) |
 | GET | `/users/:id` | Get one user |
-| PUT | `/users/:id` | Replace a user's name and email |
+| PUT | `/users/:id` | Replace a user's name, email, and date of birth |
 | DELETE | `/users/:id` | Delete a user |
 
 ## Start with Docker Compose
@@ -34,42 +34,58 @@ The PostgreSQL data remains in a named Docker volume after `down`. PostgreSQL
 is published on host port `5433` to avoid a conflict with any existing local
 PostgreSQL server.
 
-## Try CRUD requests
+## Test the API with curl
 
-Create:
+Start the API with Docker Compose as shown above. On Windows PowerShell, run
+these commands with `curl.exe` (rather than PowerShell's `curl` alias). In
+Bash, use `curl` instead of `curl.exe`. The `-i` option displays the HTTP
+status and response headers along with the response body.
+
+Health check:
 
 ```sh
-curl -X POST http://localhost:3000/users ^
-  -H "Content-Type: application/json" ^
-  -d "{\"name\":\"Ada Lovelace\",\"email\":\"ada@example.com\"}"
+curl.exe -i http://localhost:3000/health
 ```
 
-PowerShell also supports `Invoke-RestMethod`; in Bash, replace `^` with `\`.
-
-List:
+Create a user:
 
 ```sh
-curl http://localhost:3000/users
+curl.exe -i -X POST http://localhost:3000/users -H "Content-Type: application/json" -d '{"name":"Ada Lovelace","email":"ada@example.com","date_of_birth":"1815-12-10"}'
 ```
 
-Read:
+`date_of_birth` uses the `YYYY-MM-DD` format and may be omitted or set to
+`null`. Save the `id` from the create response and replace `1` in the
+read/update/delete examples below with that ID. Names and emails must be
+unique; duplicate values return HTTP 409.
+
+List users (10 per page by default):
 
 ```sh
-curl http://localhost:3000/users/1
+curl.exe -i http://localhost:3000/users
 ```
 
-Update:
+Request a specific page and page size (`per_page` is limited to 100):
 
 ```sh
-curl -X PUT http://localhost:3000/users/1 ^
-  -H "Content-Type: application/json" ^
-  -d "{\"name\":\"Ada Byron\",\"email\":\"ada.byron@example.com\"}"
+curl.exe -i "http://localhost:3000/users?page=2&per_page=5"
 ```
 
-Delete:
+Get one user:
 
 ```sh
-curl -X DELETE http://localhost:3000/users/1
+curl.exe -i http://localhost:3000/users/1
+```
+
+Replace a user's name, email, and date of birth:
+
+```sh
+curl.exe -i -X PUT http://localhost:3000/users/1 -H "Content-Type: application/json" -d '{"name":"Ada Byron","email":"ada.byron@example.com","date_of_birth":"1815-12-10"}'
+```
+
+Delete a user (a successful delete returns HTTP 204):
+
+```sh
+curl.exe -i -X DELETE http://localhost:3000/users/1
 ```
 
 ## Local commands

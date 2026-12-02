@@ -1,15 +1,21 @@
-// Axum provides HTTP routing and JSON request/response types.
+// Axum is the HTTP framework: its router connects paths to handlers, and its
+// extractors read request data such as JSON bodies, path IDs, and query values.
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
-// SQLx supplies an asynchronous PostgreSQL connection pool and query helpers.
+// Chrono represents calendar dates without time zones, matching PostgreSQL's
+// DATE type; its Serde support encodes them as YYYY-MM-DD in JSON.
+use chrono::NaiveDate;
+// SQLx provides the async PostgreSQL pool, typed row mapping, and migration
+// runner used by the API.
 use sqlx::{postgres::PgPoolOptions, FromRow, PgPool};
-// Serde converts Rust structs into JSON and JSON into Rust structs.
+// Serde's derives let Axum's Json (using serde_json) encode and decode API data.
 use serde::{Deserialize, Serialize};
+// These standard-library modules read configuration and parse the server address.
 use std::env;
 use std::net::SocketAddr;
 
@@ -31,6 +37,7 @@ struct User {
     id: i64,
     name: String,
     email: String,
+    date_of_birth: Option<NaiveDate>,
 }
 
 /// Data accepted when creating or replacing a user.
@@ -40,13 +47,89 @@ struct User {
 struct UserInput {
     name: String,
     email: String,
+    // Optional to keep the birth date from being required by existing clients.
+    date_of_birth: Option<NaiveDate>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UserListQuery {
+    page: Option<u64>,
+    per_page: Option<u64>,
+}
+
+struct Pagination {
+    page: u64,
+    per_page: u64,
+    limit: i64,
+    offset: i64,
+}
+
+impl UserListQuery {
+    fn pagination(&self) -> Result<Pagination, ApiError> {
+        const DEFAULT_PAGE: u64 = 1;
+        const DEFAULT_PER_PAGE: u64 = 10;
+        const MAX_PER_PAGE: u64 = 100;
+
+        let page = self.page.unwrap_or(DEFAULT_PAGE);
+        let per_page = self.per_page.unwrap_or(DEFAULT_PER_PAGE);
+
+        if page == 0 {
+            return Err(ApiError::BadRequest(
+                "Page must be greater than zero".to_string(),
+            ));
+        }
+
+        if per_page == 0 || per_page > MAX_PER_PAGE {
+            return Err(ApiError::BadRequest(format!(
+                "per_page must be between 1 and {MAX_PER_PAGE}"
+            )));
+        }
+
+        let offset = page
+            .checked_sub(1)
+            .and_then(|page_index| page_index.checked_mul(per_page))
+            .and_then(|offset| i64::try_from(offset).ok())
+            .ok_or_else(|| ApiError::BadRequest("Requested page is too large".to_string()))?;
+
+        Ok(Pagination {
+            page,
+            per_page,
+            limit: i64::try_from(per_page).expect("per_page is bounded"),
+            offset,
+        })
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct PaginatedUsers {
+    users: Vec<User>,
+    page: u64,
+    per_page: u64,
+    total: i64,
+    total_pages: i64,
 }
 
 /// Application errors are converted into HTTP responses.
+#[derive(Debug)]
 enum ApiError {
     BadRequest(String),
+    Conflict(String),
     NotFound(String),
     Database(sqlx::Error),
+}
+
+impl ApiError {
+    fn user_write(error: sqlx::Error) -> Self {
+        if matches!(
+            &error,
+            sqlx::Error::Database(database_error)
+                if database_error.code().as_deref() == Some("23505")
+        ) {
+            ApiError::Conflict("A user with that name or email already exists".to_string())
+        } else {
+            ApiError::Database(error)
+        }
+    }
 }
 
 impl IntoResponse for ApiError {
@@ -54,6 +137,7 @@ impl IntoResponse for ApiError {
         // Match the variant and return both a status code and a JSON-style body.
         match self {
             ApiError::BadRequest(message) => (StatusCode::BAD_REQUEST, message).into_response(),
+            ApiError::Conflict(message) => (StatusCode::CONFLICT, message).into_response(),
             ApiError::NotFound(message) => (StatusCode::NOT_FOUND, message).into_response(),
             ApiError::Database(error) => {
                 // Do not expose internal database details to API clients.
@@ -85,29 +169,53 @@ async fn create_user(
         ));
     }
 
-    // `RETURNING *` inserts and reads the generated record in one statement.
+    // `RETURNING` inserts and reads the generated record in one statement.
     let user = sqlx::query_as::<_, User>(
-        "INSERT INTO users (name, email) VALUES ($1, $2) RETURNING id, name, email",
+        "INSERT INTO users (name, email, date_of_birth) VALUES ($1, $2, $3) \
+         RETURNING id, name, email, date_of_birth",
     )
     .bind(input.name.trim())
     .bind(input.email.trim())
+    .bind(input.date_of_birth)
     .fetch_one(&state.pool)
     .await
-    .map_err(ApiError::Database)?;
+    .map_err(ApiError::user_write)?;
 
     // 201 Created is the conventional response status for successful creation.
     Ok((StatusCode::CREATED, Json(user)))
 }
 
-/// Returns every user in ascending database ID order.
-async fn list_users(State(state): State<AppState>) -> Result<Json<Vec<User>>, ApiError> {
-    let users = sqlx::query_as::<_, User>("SELECT id, name, email FROM users ORDER BY id ASC")
-        .fetch_all(&state.pool)
+/// Returns one page of users in ascending database ID order.
+async fn list_users(
+    State(state): State<AppState>,
+    Query(query): Query<UserListQuery>,
+) -> Result<Json<PaginatedUsers>, ApiError> {
+    let pagination = query.pagination()?;
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(&state.pool)
         .await
         .map_err(ApiError::Database)?;
 
-    // Axum serializes the vector of `User` values as a JSON array.
-    Ok(Json(users))
+    let users = sqlx::query_as::<_, User>(
+        "SELECT id, name, email, date_of_birth FROM users \
+         ORDER BY id ASC LIMIT $1 OFFSET $2",
+    )
+    .bind(pagination.limit)
+    .bind(pagination.offset)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::Database)?;
+
+    let per_page = i64::try_from(pagination.per_page).expect("per_page is bounded");
+    let total_pages = total / per_page + i64::from(total % per_page != 0);
+
+    Ok(Json(PaginatedUsers {
+        users,
+        page: pagination.page,
+        per_page: pagination.per_page,
+        total,
+        total_pages,
+    }))
 }
 
 /// Reads one user by ID.
@@ -115,17 +223,18 @@ async fn get_user(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<User>, ApiError> {
-    let user = sqlx::query_as::<_, User>("SELECT id, name, email FROM users WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(ApiError::Database)?
-        .ok_or_else(|| ApiError::NotFound(format!("User {id} was not found")))?;
+    let user =
+        sqlx::query_as::<_, User>("SELECT id, name, email, date_of_birth FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::Database)?
+            .ok_or_else(|| ApiError::NotFound(format!("User {id} was not found")))?;
 
     Ok(Json(user))
 }
 
-/// Replaces a user's name and email.
+/// Replaces a user's name, email, and date of birth.
 async fn update_user(
     State(state): State<AppState>,
     Path(id): Path<i64>,
@@ -138,14 +247,16 @@ async fn update_user(
     }
 
     let user = sqlx::query_as::<_, User>(
-        "UPDATE users SET name = $1, email = $2 WHERE id = $3 RETURNING id, name, email",
+        "UPDATE users SET name = $1, email = $2, date_of_birth = $3 \
+         WHERE id = $4 RETURNING id, name, email, date_of_birth",
     )
     .bind(input.name.trim())
     .bind(input.email.trim())
+    .bind(input.date_of_birth)
     .bind(id)
     .fetch_optional(&state.pool)
     .await
-    .map_err(ApiError::Database)?
+    .map_err(ApiError::user_write)?
     .ok_or_else(|| ApiError::NotFound(format!("User {id} was not found")))?;
 
     Ok(Json(user))
@@ -171,6 +282,7 @@ async fn delete_user(
     }
 }
 
+// Tokio supplies the async runtime that drives Axum and its TCP listener.
 #[tokio::main]
 async fn main() {
     // Docker Compose supplies this environment variable; a local default is useful for development.
@@ -215,4 +327,61 @@ async fn main() {
     axum::serve(listener, app)
         .await
         .expect("HTTP server stopped unexpectedly");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UserListQuery;
+
+    #[test]
+    fn pagination_uses_defaults() {
+        let pagination = UserListQuery {
+            page: None,
+            per_page: None,
+        }
+        .pagination()
+        .unwrap();
+
+        assert_eq!(pagination.page, 1);
+        assert_eq!(pagination.per_page, 10);
+        assert_eq!(pagination.limit, 10);
+        assert_eq!(pagination.offset, 0);
+    }
+
+    #[test]
+    fn pagination_calculates_offset() {
+        let pagination = UserListQuery {
+            page: Some(3),
+            per_page: Some(20),
+        }
+        .pagination()
+        .unwrap();
+
+        assert_eq!(pagination.limit, 20);
+        assert_eq!(pagination.offset, 40);
+    }
+
+    #[test]
+    fn pagination_rejects_invalid_values_and_overflow() {
+        for query in [
+            UserListQuery {
+                page: Some(0),
+                per_page: None,
+            },
+            UserListQuery {
+                page: None,
+                per_page: Some(0),
+            },
+            UserListQuery {
+                page: None,
+                per_page: Some(101),
+            },
+            UserListQuery {
+                page: Some(u64::MAX),
+                per_page: Some(100),
+            },
+        ] {
+            assert!(query.pagination().is_err());
+        }
+    }
 }
