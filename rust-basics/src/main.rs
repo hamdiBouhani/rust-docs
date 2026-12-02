@@ -3,8 +3,8 @@ use rust_basics::{
     add, describe_progress, find_first_even, parse_number, word_count, Greet, Learner, Progress,
 };
 
-// `std::collections::HashMap` owns key/value pairs in a hash table.
-use std::collections::HashMap;
+// `HashMap`, `HashSet`, `BTreeMap`, and `VecDeque` are standard data structures.
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 // `std::sync::mpsc` provides a standard-library multi-producer, single-consumer channel.
 use std::sync::mpsc;
@@ -31,6 +31,18 @@ fn main() {
     let numbers = [1, 2, 3, 4];
     // `.len()` asks the array for its number of items.
     println!("2. Arrays: {numbers:?}; length = {}", numbers.len());
+
+    // A tuple groups values of possibly different types into a fixed-size value.
+    let course = ("Rust Basics", 12, true);
+    // Tuple fields are accessed by their zero-based position.
+    println!(
+        "   Tuple: name = {}, lessons = {}, available = {}",
+        course.0, course.1, course.2
+    );
+
+    // A slice is a borrowed view over a contiguous range of elements.
+    let middle_numbers: &[i32] = &numbers[1..3];
+    println!("   Slice: {middle_numbers:?}");
 
     // `String::from` creates owned, growable text.
     let sentence = String::from("Rust teaches ownership");
@@ -92,6 +104,29 @@ fn main() {
         println!("10. HashMap: rust books = {count}");
     }
 
+    // `HashSet` stores unique values and has no ordering guarantee.
+    let mut languages = HashSet::new();
+    languages.insert("Rust");
+    languages.insert("Go");
+    languages.insert("Rust"); // Duplicate values are stored only once.
+    println!("11. HashSet: {languages:?}; size = {}", languages.len());
+
+    // `BTreeMap` keeps entries sorted by key.
+    let mut scores = BTreeMap::new();
+    scores.insert("Ada", 95);
+    scores.insert("Grace", 100);
+    scores.insert("Linus", 88);
+    println!("12. BTreeMap (sorted by name): {scores:?}");
+
+    // `VecDeque` efficiently adds and removes values at both ends.
+    let mut tasks = VecDeque::from(["compile", "test", "document"]);
+    // `push_back` adds a task to the back.
+    tasks.push_back("publish");
+    // `pop_front` removes the oldest task and returns `Option<&str>` in this case.
+    if let Some(next_task) = tasks.pop_front() {
+        println!("13. VecDeque: processing = {next_task}; remaining = {tasks:?}");
+    }
+
     // An iterator pipeline is lazy until it is consumed.
     let doubled_even: Vec<i32> = numbers
         // `.iter()` borrows each array item.
@@ -102,7 +137,7 @@ fn main() {
         .map(|&number| number * 2)
         // `.collect` consumes the iterator and builds a `Vec`.
         .collect();
-    println!("11. Iterator: doubled evens = {doubled_even:?}");
+    println!("14. Iterator: doubled evens = {doubled_even:?}");
 
     // Create a channel whose sender will send an integer.
     let (sender, receiver) = mpsc::channel();
@@ -115,8 +150,8 @@ fn main() {
     worker.join().expect("worker thread panicked");
     // `recv` waits for a message; it returns `Result<T, RecvError>`.
     match receiver.recv() {
-        Ok(message) => println!("12. Concurrency: received = {message}"),
-        Err(error) => println!("12. Channel closed: {error}"),
+        Ok(message) => println!("15. Concurrency: received = {message}"),
+        Err(error) => println!("15. Channel closed: {error}"),
     }
 
     println!("Try the unit tests with: cargo test");

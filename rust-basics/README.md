@@ -43,7 +43,7 @@ make all        # Run formatting, type-check, lint, and test checks
 ## Concepts covered
 
 1. Immutable and mutable variables
-2. Arrays and explicit types
+2. Arrays, tuples, slices, and explicit types
 3. `String` ownership and `&str` borrowing
 4. Functions and integer types
 5. `Result<T, E>` for fallible operations
@@ -52,8 +52,11 @@ make all        # Run formatting, type-check, lint, and test checks
 8. Enums and exhaustive `match` expressions
 9. `Vec<T>` collections
 10. `HashMap<K, V>` collections
-11. Lazy iterator pipelines
-12. Threads and message passing
+11. `HashSet<T>` for unique values
+12. `BTreeMap<K, V>` for sorted key/value pairs
+13. `VecDeque<T>` for double-ended queues
+14. Lazy iterator pipelines
+15. Threads and message passing
 
 Read [src/main.rs](src/main.rs) first for the complete executable example.
 Read [src/lib.rs](src/lib.rs) for reusable functions, types, and unit tests.
