@@ -10,11 +10,21 @@ use axum::{
 // Chrono represents calendar dates without time zones, matching PostgreSQL's
 // DATE type; its Serde support encodes them as YYYY-MM-DD in JSON.
 use chrono::NaiveDate;
+// OpenTelemetry defines the trace API, OTLP exporter, and SDK provider. The
+// tracing bridge below adapts the API's tracing spans to OpenTelemetry spans.
+use opentelemetry::trace::TracerProvider as _;
+use opentelemetry_otlp::{Protocol, SpanExporter, WithExportConfig};
+use opentelemetry_sdk::{trace::SdkTracerProvider, Resource};
 // SQLx provides the async PostgreSQL pool, typed row mapping, and migration
 // runner used by the API.
 use sqlx::{postgres::PgPoolOptions, FromRow, PgPool};
 // Serde's derives let Axum's Json (using serde_json) encode and decode API data.
 use serde::{Deserialize, Serialize};
+// Tower HTTP emits request/response traces; tracing defines events and
+// tracing-subscriber configures their output and the RUST_LOG filter.
+use tower_http::trace::{DefaultMakeSpan, DefaultOnRequest, DefaultOnResponse, TraceLayer};
+use tracing::Level;
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 // These standard-library modules read configuration and parse the server address.
 use std::env;
 use std::net::SocketAddr;
@@ -141,7 +151,7 @@ impl IntoResponse for ApiError {
             ApiError::NotFound(message) => (StatusCode::NOT_FOUND, message).into_response(),
             ApiError::Database(error) => {
                 // Do not expose internal database details to API clients.
-                eprintln!("Database error: {error}");
+                tracing::error!(error = %error, "Database operation failed");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Internal database error".to_string(),
@@ -282,9 +292,78 @@ async fn delete_user(
     }
 }
 
+/// Configures local log output and exports OpenTelemetry spans to Jaeger.
+fn init_tracing() -> Result<SdkTracerProvider, Box<dyn std::error::Error + Send + Sync>> {
+    // RUST_LOG filters both console events and spans sent to the exporter.
+    let filter = match env::var("RUST_LOG") {
+        Ok(filter) => EnvFilter::try_new(filter)?,
+        Err(env::VarError::NotPresent) => EnvFilter::new("info"),
+        Err(error) => return Err(Box::new(error)),
+    };
+
+    // Compose sets the OTLP endpoint to http://jaeger:4318. Local runs use the
+    // standard localhost endpoint unless OTEL_EXPORTER_OTLP_ENDPOINT is set.
+    let exporter = SpanExporter::builder()
+        .with_http()
+        .with_protocol(Protocol::HttpBinary)
+        .build()?;
+    // The resource labels all exported spans with the service name shown in Jaeger.
+    let tracer_provider = SdkTracerProvider::builder()
+        .with_resource(
+            Resource::builder()
+                .with_service_name("rust-crud-api")
+                .build(),
+        )
+        // Batch spans to reduce network overhead rather than exporting each immediately.
+        .with_batch_exporter(exporter)
+        .build();
+    opentelemetry::global::set_tracer_provider(tracer_provider.clone());
+
+    // Keep readable console logs while forwarding spans through the OpenTelemetry bridge.
+    let telemetry =
+        tracing_opentelemetry::layer().with_tracer(tracer_provider.tracer("rust-crud-api"));
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer())
+        .with(telemetry)
+        .try_init()?;
+
+    Ok(tracer_provider)
+}
+
+/// Waits for a shutdown signal so the server can finish requests and flush traces.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("Could not install Ctrl+C handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("Could not install termination signal handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(unix)]
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+
+    #[cfg(not(unix))]
+    ctrl_c.await;
+
+    tracing::info!("Shutdown signal received");
+}
+
 // Tokio supplies the async runtime that drives Axum and its TCP listener.
 #[tokio::main]
 async fn main() {
+    let tracer_provider = init_tracing().expect("Could not initialize tracing");
+
     // Docker Compose supplies this environment variable; a local default is useful for development.
     let database_url = env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://postgres:postgres@127.0.0.1:5432/rust_crud".to_string());
@@ -310,6 +389,14 @@ async fn main() {
             "/users/:id",
             get(get_user).put(update_user).delete(delete_user),
         )
+        // Create a span for each HTTP request and record request/response timing.
+        // The OpenTelemetry subscriber layer exports these spans to Jaeger.
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
+                .on_request(DefaultOnRequest::new().level(Level::INFO))
+                .on_response(DefaultOnResponse::new().level(Level::INFO)),
+        )
         .with_state(AppState { pool });
 
     // Read the bind address from the environment or use port 3000 locally.
@@ -318,15 +405,20 @@ async fn main() {
         .parse()
         .expect("BIND_ADDRESS must use an address and port such as 0.0.0.0:3000");
 
-    println!("Rust CRUD API listening on http://{socket_address}");
+    tracing::info!(%socket_address, "Rust CRUD API listening");
 
     // Bind the TCP listener and let Axum serve HTTP until the process stops.
     let listener = tokio::net::TcpListener::bind(socket_address)
         .await
         .expect("Could not bind the API port");
-    axum::serve(listener, app)
-        .await
-        .expect("HTTP server stopped unexpectedly");
+    let server_result = axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await;
+
+    // Flush queued spans to Jaeger before the provider and exporter are dropped.
+    let shutdown_result = tracer_provider.shutdown();
+    server_result.expect("HTTP server stopped unexpectedly");
+    shutdown_result.expect("Could not shut down the tracing provider");
 }
 
 #[cfg(test)]

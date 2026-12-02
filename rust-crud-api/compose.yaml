@@ -19,6 +19,12 @@ services:
       timeout: 5s
       retries: 10
 
+  jaeger:
+    image: cr.jaegertracing.io/jaegertracing/jaeger:2.23.0
+    ports:
+      - "16686:16686"
+      - "4318:4318"
+
   api:
     # Build the API with this directory's Dockerfile.
     build: .
@@ -27,11 +33,15 @@ services:
       # Use the PostgreSQL service name as a Docker network hostname.
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/rust_crud
       BIND_ADDRESS: 0.0.0.0:3000
+      RUST_LOG: ${RUST_LOG:-info}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
     ports:
       - "3000:3000"
     depends_on:
       postgres:
         condition: service_healthy
+      jaeger:
+        condition: service_started
 
 # Top-level volume declarations create persistent Docker storage.
 volumes:

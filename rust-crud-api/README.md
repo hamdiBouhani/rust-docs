@@ -24,6 +24,31 @@ docker compose up --build
 Docker starts PostgreSQL and waits for it to pass the health check before
 starting the Rust API. Open `http://localhost:3000/health`.
 
+The API writes structured request logs to standard output, including the HTTP
+method, path, status, and request duration. View them while running Compose:
+
+```sh
+docker compose logs -f api
+```
+
+Request spans are also exported to Jaeger using OTLP. Open the Jaeger UI at
+`http://localhost:16686`, select the `rust-crud-api` service, and send a request
+to the API to view its trace. Jaeger's local all-in-one container uses
+temporary in-memory storage.
+
+By default, the log level is `info`. Set `RUST_LOG` to change it. For example,
+in PowerShell:
+
+```powershell
+$env:RUST_LOG = "debug"
+docker compose up --build
+```
+
+For local execution, set `$env:RUST_LOG = "debug"` before `make run` in
+PowerShell, or run `RUST_LOG=debug cargo run` in Bash. Database failures are
+logged with details on the server while API responses keep internal details
+private. Request bodies are not logged.
+
 Stop and remove containers:
 
 ```sh
